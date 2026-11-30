@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HSK AgentPay — Autonomous Agent Payments on HSP</title>
+<style>
+  :root { --bg:#0b0e1a; --card:#141830; --card2:#1a1f3d; --line:#262c52; --txt:#e8eaf6; --mut:#9aa3c7; --acc:#6c7bff; --grn:#2fd08c; --red:#ff6b81; --yel:#ffc857; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; background:var(--bg); color:var(--txt); }
+  header { padding:28px 20px 8px; max-width:1080px; margin:0 auto; }
+  h1 { margin:0 0 6px; font-size:30px; } h1 .pay { color:var(--acc); }
+  .sub { color:var(--mut); max-width:720px; line-height:1.5; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:700; letter-spacing:.4px; }
+  .badge.sandbox { background:#3a2f10; color:var(--yel); border:1px solid var(--yel); }
+  .badge.live { background:#0e2e22; color:var(--grn); border:1px solid var(--grn); }
+  main { max-width:1080px; margin:0 auto; padding:16px 20px 48px; display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; }
+  .card h2 { margin:0 0 12px; font-size:16px; letter-spacing:.3px; }
+  .span2 { grid-column:span 2; }
+  @media (max-width:760px){ main{grid-template-columns:1fr;} .span2{grid-column:span 1;} }
+  .bal { font-size:34px; font-weight:800; } .mut { color:var(--mut); } .mono { font-family:ui-monospace,Menlo,monospace; font-size:12.5px; word-break:break-all; }
+  button { background:var(--acc); color:#fff; border:0; border-radius:9px; padding:9px 14px; font-weight:600; cursor:pointer; }
+  button.ghost { background:var(--card2); border:1px solid var(--line); color:var(--txt); }
+  button.danger { background:#3d1620; border:1px solid var(--red); color:var(--red); }
+  button:disabled { opacity:.45; cursor:default; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  input, select { background:var(--card2); border:1px solid var(--line); color:var(--txt); border-radius:9px; padding:9px 10px; }
+  table { width:100%; border-collapse:collapse; font-size:13.5px; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mut); font-weight:600; }
+  .chip { padding:1px 8px; border-radius:999px; font-size:11.5px; font-weight:700; }
+  .chip.pending { background:#2b2f55; color:var(--yel); } .chip.settled { background:#0e2e22; color:var(--grn); }
+  .chip.rejected { background:#3d1620; color:var(--red); } .chip.held { background:#3a2f10; color:var(--yel); }
+  ul.log { list-style:none; margin:0; padding:0; font-size:13px; max-height:260px; overflow:auto; }
+  ul.log li { padding:7px 0; border-bottom:1px solid var(--line); }
+  .flow { display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:13px; color:var(--mut); }
+  .flow b { color:var(--txt); background:var(--card2); border:1px solid var(--line); padding:4px 10px; border-radius:8px; }
+  footer { max-width:1080px; margin:0 auto; padding:0 20px 36px; color:var(--mut); font-size:13px; line-height:1.6; }
+  a { color:var(--acc); }
+</style>
+</head>
+<body>
+<header>
+  <h1>HSK <span class="pay">AgentPay</span> <span id="modeBadge" class="badge sandbox">SANDBOX</span></h1>
+  <p class="sub">An autonomous payment agent for <b>agent-to-agent settlement</b> on HashKey Chain.
+  Other agents send it payment mandates through the HSP API; it checks every mandate against a
+  <b>SpendGuard</b> policy (per-tx cap, daily cap, auto-pay threshold) and settles — or refuses — on its own.</p>
+  <div class="flow"><b>1 · Intent</b> → mandate arrives via <span class="mono">GET /commands</span> <b>2 · Policy</b> → SpendGuard check <b>3 · Settlement</b> → wallet pays, receipt via <span class="mono">POST /commands/{id}/reply</span> <b>4 · Verification</b> → tx hash on the receipt anyone can re-check</div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Agent wallet</h2>
+    <div class="bal"><span id="balance">–</span> <small style="font-size:16px;color:var(--mut)">USDC</small></div>
+    <p class="mono" id="walletAddr">wallet: …</p>
+    <p class="mut" id="walletNet"></p>
+    <div class="row">
+      <input id="depAmt" type="number" min="1" step="0.5" value="10" style="width:90px">
+      <button id="btnDeposit">Deposit</button>
+      <input id="wdAmt" type="number" min="0.5" step="0.5" value="5" style="width:90px">
+      <button id="btnWithdraw" class="ghost">Withdraw</button>
+    </div>
+    <p class="mut" style="font-size:12.5px">HSP API: <span class="mono">POST /users/profile/wallet/deposit</span> (min 1.00) · <span class="mono">/withdraw</span> · <span class="mono">GET /users/profile/balance</span></p>
+  </section>
+
+  <section class="card">
+    <h2>SpendGuard policy</h2>
+    <table>
+      <tr><th>Auto-pay threshold</th><td id="polAuto">–</td></tr>
+      <tr><th>Per-transaction cap</th><td id="polTx">–</td></tr>
+      <tr><th>Daily cap</th><td id="polDay">–</td></tr>
+      <tr><th>Settled today</th><td id="polSpent">–</td></tr>
+    </table>
+    <p class="mut" style="font-size:13px">Mandates above the auto-pay threshold are <b>held for human approval</b>; mandates that would break a hard cap are <b>rejected with a machine-readable reason</b> — the agent can never overspend its mandate.</p>
+    <div class="row"><button id="btnCycle">▶ Run agent cycle</button></div>
+  </section>
+
+  <section class="card span2">
+    <h2>Payment mandates (command inbox)</h2>
+    <table>
+      <thead><tr><th>From</th><th>Amount</th><th>Memo</th><th>Status</th><th></th></tr></thead>
+      <tbody id="cmdBody"><tr><td colspan="5" class="mut">loading…</td></tr></tbody>
+    </table>
+    <div class="row" style="margin-top:14px">
+      <input id="injFrom" placeholder="counterparty e.g. new-agent.hsk" style="flex:1;min-width:170px">
+      <input id="injAmt" type="number" min="0.1" step="0.25" value="7.5" style="width:90px">
+      <input id="injMemo" placeholder="memo" style="flex:1;min-width:140px">
+      <button id="btnInject" class="ghost">Simulate incoming mandate</button>
+    </div>
+  </section>
+
+  <section class="card span2">
+    <h2>Decision &amp; settlement log</h2>
+    <ul class="log" id="auditLog"><li class="mut">no activity yet</li></ul>
+  </section>
+</main>
+
+<footer>
+  Built for <b>HSK Chain Horizon — Track 2: Agent Payments &amp; A2A Settlement</b> (HashKey Chain / HSP).
+  This page runs in <b>sandbox mode</b> with a faithful in-browser mock of the HSP API when no backend is
+  connected; serve it with <span class="mono">node src/server.js</span> and set
+  <span class="mono">HSP_API_KEY</span> / <span class="mono">HSP_API_SECRET</span> to run the identical
+  agent against the live HSP API (<span class="mono">https://api.hashfans.io/api/v1</span>, HMAC-SHA256 signed requests).
+</footer>
+
+<script>
+'use strict';
+/* ---------- backend detection ---------- */
+let backend = true;
+async function api(path, body) {
+  const res = await fetch(path, { method: body ? 'POST' : 'GET', headers: {'Content-Type':'application/json'}, body: body ? JSON.stringify(body) : undefined });
+  if (!res.ok) throw new Error((await res.json().catch(()=>({}))).error || ('HTTP ' + res.status));
+  return res.json();
+}
+
+/* ---------- in-browser sandbox engine (mirrors src/mockHsp.js + src/agent.js) ---------- */
+const Sandbox = (() => {
+  const tx = () => '0x' + [...crypto.getRandomValues(new Uint8Array(32))].map(b=>b.toString(16).padStart(2,'0')).join('');
+  const state = {
+    mode:'sandbox', wallet:{ address:'0x' + [...crypto.getRandomValues(new Uint8Array(20))].map(b=>b.toString(16).padStart(2,'0')).join(''), network:'HSK Testnet (chainId 197)' },
+    balance:25, currency:'USDC', commands:[], audit:[], spentToday:0,
+    policy:{ autoPayCap:20, perTxCap:100, dailyCap:200, allowlist:null }, ledger:[],
+  };
+  let seq = 0;
+  const inject = ({from, amount, memo=''}) => {
+    const cmd = { id:'cmd_' + (++seq) + '_' + Math.random().toString(16).slice(2,8), from, type:'payment_request', amount:+amount, currency:'USDC', memo, requiredCapabilities:[], status:'pending', createdAt:new Date().toISOString(), reply:null, _held:false };
+    state.commands.push(cmd); return cmd;
+  };
+  inject({from:'invoice-agent.hsk', amount:12.5, memo:'Invoice #1042 — data labelling batch 7'});
+  inject({from:'api-meter-agent.hsk', amount:3.25, memo:'Metered API usage — 6,500 calls @ $0.0005'});
+  const old = inject({from:'storage-agent.hsk', amount:5, memo:'Pinning service — November'});
+  old.status='replied'; old.reply={status:'settled', txHash:tx()};
+  const log = e => state.audit.unshift({ at:new Date().toISOString(), ...e });
+  const evaluate = (cmd) => {
+    const p = state.policy;
+    if (p.allowlist && !p.allowlist.includes(cmd.from)) return ['reject', 'counterparty not in allowlist'];
+    if (cmd.amount > p.perTxCap) return ['reject', `amount exceeds per-tx cap ${p.perTxCap}`];
+    if (state.spentToday + cmd.amount > p.dailyCap) return ['reject', `daily cap ${p.dailyCap} would be exceeded`];
+    if (cmd.amount > state.balance) return ['reject', 'insufficient balance'];
+    if (cmd.amount > p.autoPayCap) return ['hold', `above auto-pay cap ${p.autoPayCap} — needs approval`];
+    return ['settle', 'within SpendGuard policy'];
+  };
+  const settle = (cmd, approved=false) => {
+    state.balance = +(state.balance - cmd.amount).toFixed(6);
+    cmd.status='replied'; cmd._held=false; cmd.reply={ status:'settled', txHash:tx(), note: approved ? 'Settled after human approval.' : 'Settled autonomously within SpendGuard policy.' };
+    state.spentToday = +(state.spentToday + cmd.amount).toFixed(6);
+    log({kind:'settled', commandId:cmd.id, to:cmd.from, amount:cmd.amount, txHash:cmd.reply.txHash});
+  };
+  const reject = (cmd, reason) => { cmd.status='replied'; cmd._held=false; cmd.reply={status:'rejected', reason}; log({kind:'rejected', commandId:cmd.id, to:cmd.from, amount:cmd.amount, reason}); };
+  return {
+    state, inject,
+    cycle() {
+      const results = [];
+      for (const cmd of state.commands) {
+        if (cmd.status !== 'pending' || cmd._held) continue;
+        const [action, reason] = evaluate(cmd);
+        if (action === 'settle') { settle(cmd); results.push({id:cmd.id, action:'settled'}); }
+        else if (action === 'reject') { reject(cmd, reason); results.push({id:cmd.id, action:'rejected', reason}); }
+        else { cmd._held = true; log({kind:'held', commandId:cmd.id, to:cmd.from, amount:cmd.amount, reason}); results.push({id:cmd.id, action:'held', reason}); }
+      }
+      return results;
+    },
+    approve(id) { const c = state.commands.find(x=>x.id===id); if (c) settle(c, true); },
+    rejectCmd(id) { const c = state.commands.find(x=>x.id===id); if (c) reject(c, 'rejected by operator from dashboard'); },
+    deposit(a) { a = +a; if (!(a >= 1)) throw new Error('Minimum deposit is 1.00'); state.balance = +(state.balance + a).toFixed(6); state.ledger.push({kind:'deposit', amount:a, txHash:tx(), at:new Date().toISOString()}); },
+    withdraw(a) { a = +a; if (!(a > 0)) throw new Error('Withdraw amount must be positive'); if (a > state.balance) throw new Error('Insufficient balance'); state.balance = +(state.balance - a).toFixed(6); state.ledger.push({kind:'withdraw', amount:a, txHash:tx(), at:new Date().toISOString()}); },
+  };
+})();
+
+/* ---------- rendering ---------- */
+const $ = id => document.getElementById(id);
+let S = null;
+async function refresh() {
+  if (backend) {
+    try { S = await api('/api/state'); }
+    catch { backend = false; S = Sandbox.state; }
+  } else S = Sandbox.state;
+  render();
+}
+function heldIds() {
+  // commands the agent held for approval appear in the audit log (backend) or via _held (browser sandbox)
+  const held = new Set();
+  (S.audit || []).forEach(a => { if (a.kind === 'held') held.add(a.commandId); });
+  (S.commands || []).forEach(c => { if (c._held) held.add(c.id); });
+  return held;
+}
+function render() {
+  $('modeBadge').textContent = S.mode.toUpperCase();
+  $('modeBadge').className = 'badge ' + (S.mode === 'live' ? 'live' : 'sandbox');
+  $('balance').textContent = Number(S.balance).toFixed(2);
+  $('walletAddr').textContent = 'wallet: ' + (S.wallet ? S.wallet.address : '—');
+  $('walletNet').textContent = S.wallet ? (S.wallet.network || '') : '';
+  $('polAuto').textContent = '≤ ' + S.policy.autoPayCap + ' USDC settles autonomously';
+  $('polTx').textContent = S.policy.perTxCap + ' USDC (hard reject above)';
+  $('polDay').textContent = S.policy.dailyCap + ' USDC';
+  $('polSpent').textContent = Number(S.spentToday).toFixed(2) + ' USDC';
+  const held = heldIds();
+  $('cmdBody').innerHTML = (S.commands || []).map(c => {
+    let status, actions = '';
+    if (c.status === 'pending' && held.has(c.id)) { status = '<span class="chip held">HELD — needs approval</span>';
+      actions = `<button data-act="approve" data-id="${c.id}">Approve &amp; settle</button> <button class="danger" data-act="reject" data-id="${c.id}">Reject</button>`;
+    } else if (c.status === 'pending') status = '<span class="chip pending">pending</span>';
+    else if (c.reply && c.reply.status === 'settled') status = '<span class="chip settled">settled</span><br><span class="mono">' + (c.reply.txHash || '') + '</span>';
+    else status = '<span class="chip rejected">rejected</span>' + (c.reply && c.reply.reason ? '<br><span class="mut">' + c.reply.reason + '</span>' : '');
+    return `<tr><td class="mono">${c.from}</td><td><b>${Number(c.amount).toFixed(2)}</b> ${c.currency || 'USDC'}</td><td>${c.memo || ''}</td><td>${status}</td><td>${actions}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="mut">inbox empty</td></tr>';
+  const items = [];
+  (S.audit || []).forEach(a => items.push(`<li><b>${a.kind}</b> — ${a.to ? 'to ' + a.to + ' · ' : ''}${a.amount !== undefined ? a.amount + ' USDC · ' : ''}${a.reason || a.message || ''} <span class="mut">${(a.at || '').replace('T',' ').slice(0,19)}</span>${a.txHash ? '<br><span class="mono">' + a.txHash + '</span>' : ''}</li>`));
+  (S.ledger || []).forEach(l => items.push(`<li><b>${l.kind}</b> — ${l.amount !== undefined ? l.amount + ' USDC · ' : ''}<span class="mut">${(l.at || '').replace('T',' ').slice(0,19)}</span>${l.txHash ? '<br><span class="mono">' + l.txHash + '</span>' : ''}</li>`));
+  $('auditLog').innerHTML = items.length ? items.join('') : '<li class="mut">no activity yet — run an agent cycle</li>';
+  document.querySelectorAll('button[data-act]').forEach(b => b.addEventListener('click', async () => {
+    const id = b.dataset.id;
+    if (backend) { await api(b.dataset.act === 'approve' ? '/api/approve' : '/api/reject', { id }); S = await api('/api/state'); }
+    else if (b.dataset.act === 'approve') Sandbox.approve(id); else Sandbox.rejectCmd(id);
+    if (!backend) S = Sandbox.state;
+    render();
+  }));
+}
+async function act(fn) { try { await fn(); } catch (e) { alert(e.message); } refresh(); }
+$('btnCycle').addEventListener('click', () => act(async () => { if (backend) await api('/api/cycle', {}); else Sandbox.cycle(); }));
+$('btnDeposit').addEventListener('click', () => act(async () => { const a = $('depAmt').value; if (backend) await api('/api/deposit', { amount: +a }); else Sandbox.deposit(a); }));
+$('btnWithdraw').addEventListener('click', () => act(async () => { const a = $('wdAmt').value; if (backend) await api('/api/withdraw', { amount: +a }); else Sandbox.withdraw(a); }));
+$('btnInject').addEventListener('click', () => act(async () => {
+  const payload = { from: $('injFrom').value || 'counterparty-agent.hsk', amount: +$('injAmt').value, memo: $('injMemo').value };
+  if (backend) await api('/api/inject', payload); else Sandbox.inject(payload);
+}));
+refresh();
+</script>
+</body>
+</html>
